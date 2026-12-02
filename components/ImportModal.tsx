@@ -7,6 +7,7 @@ import { downloadRows, readSpreadsheet, type ParsedSheet } from "@/lib/importer"
 import { FIELD_KEYS, FIELD_LABELS, REQUIRED_FIELDS, autoMapHeaders, guessInsurerFromName, guessTypeFromName } from "@/lib/normalize";
 import { dateLabel, money } from "@/lib/analysis";
 import { InlineSpinner } from "./Loading";
+import Dialog from "./Dialog";
 
 export type ImportSummary = { sheets: number; added: number; updated: number; unchanged: number; rejected: number };
 
@@ -182,8 +183,7 @@ export default function ImportModal({ existing, onCloseAction, onDoneAction }: P
   }
 
   return (
-    <div className="modal-overlay" onClick={() => { if (!busy) onCloseAction(); }}>
-      <div className="modal modal-wide" aria-busy={busy} onClick={(e) => e.stopPropagation()}>
+    <Dialog label="Add your policy files" className="modal-wide" busy={busy} onCloseAction={onCloseAction}>
         <div className="modal-head">
           <div className="modal-title">
             <div className="hero-icon"><CloudUpload size={20} /></div>
@@ -224,10 +224,10 @@ export default function ImportModal({ existing, onCloseAction, onDoneAction }: P
         ) : (
           <div className="source-tabs">
             {sources.map((s) => (
-              <div key={s.id} className={`source-tab ${current?.id === s.id ? "active" : ""} ${ready(s) ? "" : "needs"}`} onClick={() => { if (!busy) setActiveId(s.id); }} aria-disabled={busy}>
-                <input type="checkbox" checked={s.include && ready(s)} disabled={busy || !ready(s)} onClick={(e) => e.stopPropagation()} onChange={(e) => patch(s.id, { include: e.target.checked })} aria-label="Include this sheet" />
-                <div><b>{s.fileName}</b><span>{s.sheet.name} · {s.sheet.rows.length.toLocaleString("en-IN")} rows{ready(s) ? "" : " · needs mapping"}</span></div>
-                <button className="icon-button small" onClick={(e) => { e.stopPropagation(); remove(s.id); }} aria-label="Remove sheet" disabled={busy}><X size={13} /></button>
+              <div key={s.id} className={`source-tab ${current?.id === s.id ? "active" : ""} ${ready(s) ? "" : "needs"}`}>
+                <input type="checkbox" checked={s.include && ready(s)} disabled={busy || !ready(s)} onChange={(e) => patch(s.id, { include: e.target.checked })} aria-label={`Include ${s.fileName}, ${s.sheet.name}`} />
+                <button type="button" className="source-tab-select" aria-pressed={current?.id === s.id} disabled={busy} onClick={() => setActiveId(s.id)}><b>{s.fileName}</b><span>{s.sheet.name} · {s.sheet.rows.length.toLocaleString("en-IN")} rows{ready(s) ? "" : " · needs mapping"}</span></button>
+                <button className="icon-button small" onClick={() => remove(s.id)} aria-label={`Remove ${s.sheet.name}`} disabled={busy}><X size={13} /></button>
               </div>
             ))}
             <button className="btn secondary add-more" onClick={() => inputRef.current?.click()} disabled={busy}>{busy ? <><InlineSpinner /> Reading…</> : "+ Add more files"}</button>
@@ -319,8 +319,7 @@ export default function ImportModal({ existing, onCloseAction, onDoneAction }: P
           </div>
         </div>
         </>}
-      </div>
-    </div>
+    </Dialog>
   );
 }
 

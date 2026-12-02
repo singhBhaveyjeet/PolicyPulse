@@ -16,7 +16,7 @@ export function BrandLoader({ message }: { message: string }) {
     <div className="pp-brand-loader" role="status" aria-live="polite">
       <div className="pp-brand-mark">
         <span className="pp-brand-ring" aria-hidden="true" />
-        <img src="/policypulse-logo.png" alt="" />
+        <img src="/policypulse-mark.svg" alt="" />
       </div>
       <strong>PolicyPulse</strong>
       <span>{message}</span>

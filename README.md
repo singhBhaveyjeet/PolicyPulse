@@ -8,6 +8,8 @@ Insurance agents often receive policy data from multiple insurance companies in 
 
 **PolicyPulse brings these workflows together in one workspace.**
 
+The feature-preserving SaaS experience upgrade introduces consistent typography, a shared light/dark design system, labelled mobile navigation, more purposeful action placement and lighter optional-view loading. Existing import, renewal, analytics and backup rules remain intact. See [the upgrade details and feature-parity checklist](docs/SAAS_UPGRADE.md) for exactly what changed and the deployment/verification requirements.
+
 Import policy data from multiple insurers, automatically clean and organise records, monitor renewal deadlines, manage customer follow-ups, and gain actionable insights through dedicated analytics dashboards.
 
 ---
@@ -283,7 +285,7 @@ Follow these steps to run PolicyPulse locally.
 
 Make sure you have installed:
 
-- Node.js 20 or later
+- Node.js 22 or later (required by the installed Supabase client)
 - npm
 - Git
 - A Supabase account
@@ -371,6 +373,20 @@ Start the production server:
 ```bash
 npm run start
 ```
+
+### 8. Verify Changes
+
+```bash
+npm run verify
+```
+
+This runs TypeScript, the feature-regression suite, semantic contrast checks and stylesheet validation. To exercise the actual production app, keep `npm run start` running in a second terminal and run:
+
+```bash
+npm run test:browser
+```
+
+The browser suite uses installed Google Chrome and intercepted synthetic Supabase data; it does not write to your customer workspace. Set `POLICYPULSE_BASE_URL` when using a different local port. See [the verification and upgrade notes](docs/SAAS_UPGRADE.md#development-and-verification) for browser setup and coverage.
 
 ---
 

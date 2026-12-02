@@ -1,8 +1,8 @@
 "use client";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Camera, Database, Download, LogOut, MessageCircle, Palette, Save, SlidersHorizontal, Trash2, Upload, UserRound } from "lucide-react";
 import type { Policy, Profile, QueueWindow, Settings, Theme } from "@/lib/types";
-import { DEFAULT_TEMPLATE, SPECIALITIES, TEMPLATE_TAGS, renderTemplate } from "@/lib/settings";
+import { DEFAULT_TEMPLATE, SPECIALITIES, TEMPLATE_TAGS, reconcileSavedDraft, renderTemplate } from "@/lib/settings";
 import { resizeImage } from "@/lib/image";
 import { daysLeft } from "@/lib/analysis";
 import { Avatar, PanelHead, ThemePicker } from "./ui";
@@ -18,7 +18,7 @@ type Props = {
   onThemeChangeAction: (t: Theme) => void;
   onDownloadExcelAction: () => Promise<void>;
   onDownloadBackupAction: () => Promise<void>;
-  onRestoreBackupAction: (file: File) => Promise<void>;
+  onRestoreBackupAction: (file: File) => Promise<{ profile: Profile; settings: Settings } | null>;
   onClearAllAction: () => Promise<void>;
   onSignOutAction: () => Promise<void>;
   notifyAction: (msg: string, tone?: "ok" | "error") => void;
@@ -40,6 +40,19 @@ export default function SettingsPage(props: Props) {
   const photoRef = useRef<HTMLInputElement>(null);
   const restoreRef = useRef<HTMLInputElement>(null);
 
+  const profileBaseline = useRef(props.profile);
+  const settingsBaseline = useRef(props.settings);
+  useEffect(() => {
+    const baseline = profileBaseline.current;
+    setProfile((draft) => reconcileSavedDraft(draft, baseline, props.profile));
+    profileBaseline.current = props.profile;
+  }, [props.profile]);
+  useEffect(() => {
+    const baseline = settingsBaseline.current;
+    setSettings((draft) => reconcileSavedDraft(draft, baseline, props.settings));
+    settingsBaseline.current = props.settings;
+  }, [props.settings]);
+
   const profileDirty = JSON.stringify(profile) !== JSON.stringify(props.profile);
   const noTheme = (s: Settings) => JSON.stringify({ ...s, theme: "" });
   const settingsDirty = noTheme(settings) !== noTheme(props.settings);
@@ -57,6 +70,18 @@ export default function SettingsPage(props: Props) {
   }
 
   const busy = (action: string) => busyActions.includes(action);
+  async function saveProfileDraft() {
+    const submitted = profile;
+    const saved = { ...submitted, name: submitted.name.trim(), agency: submitted.agency.trim(), phone: submitted.phone.trim() };
+    await props.onSaveProfileAction(saved);
+    setProfile((draft) => reconcileSavedDraft(draft, submitted, saved));
+  }
+  async function savePreferencesDraft() {
+    const submitted = settings;
+    const saved = { ...submitted, whatsappTemplate: submitted.whatsappTemplate.trim() || DEFAULT_TEMPLATE };
+    await props.onSaveSettingsAction(saved);
+    setSettings((draft) => ({ ...reconcileSavedDraft(draft, submitted, saved), theme: draft.theme }));
+  }
   async function pickPhoto(file?: File) {
     if (!file || photoBusy) return;
     setPhotoBusy(true);
@@ -71,7 +96,7 @@ export default function SettingsPage(props: Props) {
   return (
     <div className="settings">
       <section className="panel">
-        <PanelHead title="Profile" subtitle="Shown in the sidebar, the top bar and in your messages to customers" action={<UserRound size={18} className="muted" />} />
+        <PanelHead title="Profile" subtitle="Your workspace identity and the agent name used in customer messages" action={<UserRound size={18} className="muted" />} />
         <div className="settings-body">
           <div className="photo-row">
             <Avatar photo={profile.photo} name={displayName} className="photo-preview" />
@@ -94,7 +119,7 @@ export default function SettingsPage(props: Props) {
           <div className="onboard-block flush"><b>What you mostly sell</b>
             <div className="chip-select">{SPECIALITIES.map((sp) => <button key={sp} type="button" className={`pick ${profile.specialities.includes(sp) ? "on" : ""}`} aria-pressed={profile.specialities.includes(sp)} onClick={() => setProfile({ ...profile, specialities: profile.specialities.includes(sp) ? profile.specialities.filter((x) => x !== sp) : [...profile.specialities, sp] })}>{sp}</button>)}</div></div>
           <div className="settings-actions">
-            <button className="btn primary" disabled={!profileDirty || busy("profile")} onClick={() => { void runAction("profile", () => props.onSaveProfileAction({ ...profile, name: profile.name.trim(), agency: profile.agency.trim(), phone: profile.phone.trim() })); }}>
+            <button className="btn primary" disabled={!profileDirty || busy("profile")} onClick={() => { void runAction("profile", saveProfileDraft); }}>
               {busy("profile") ? <><InlineSpinner /> Saving…</> : <><Save size={14} /> Save profile</>}
             </button>
             {profileDirty && <button className="btn secondary" onClick={() => setProfile(props.profile)}>Discard changes</button>}
@@ -130,7 +155,7 @@ export default function SettingsPage(props: Props) {
           </div>
           <div className="msg-preview"><small>PREVIEW{policies[0] ? "" : " (sample customer)"}</small><p>{preview}</p></div>
           <div className="settings-actions">
-            <button className="btn primary" disabled={!settingsDirty || busy("settings")} onClick={() => { void runAction("settings", () => props.onSaveSettingsAction({ ...settings, whatsappTemplate: settings.whatsappTemplate.trim() || DEFAULT_TEMPLATE })); }}>
+            <button className="btn primary" disabled={!settingsDirty || busy("settings")} onClick={() => { void runAction("settings", savePreferencesDraft); }}>
               {busy("settings") ? <><InlineSpinner /> Saving…</> : <><Save size={14} /> Save preferences</>}
             </button>
             {settingsDirty && <button className="btn secondary" onClick={() => setSettings(props.settings)}>Discard changes</button>}
@@ -155,7 +180,14 @@ export default function SettingsPage(props: Props) {
             </button>
             <input ref={restoreRef} type="file" accept=".json,application/json" style={{ display: "none" }} onChange={(e) => {
               const file = e.target.files?.[0];
-              if (file) void runAction("restore", () => props.onRestoreBackupAction(file));
+              if (file) void runAction("restore", async () => {
+                const restored = await props.onRestoreBackupAction(file);
+                if (restored) {
+                  // Restore is explicitly a workspace replacement, unlike an ordinary save.
+                  setProfile(restored.profile);
+                  setSettings(restored.settings);
+                }
+              });
               if (restoreRef.current) restoreRef.current.value = "";
             }} /></div>
         </div>
@@ -168,7 +200,7 @@ export default function SettingsPage(props: Props) {
             <button className="btn secondary" disabled={busy("signOut")} onClick={() => { void runAction("signOut", props.onSignOutAction); }}>
               {busy("signOut") ? <><InlineSpinner /> Signing out…</> : <><LogOut size={14} /> Sign out</>}
             </button></div>
-          <div className="data-row"><div><b>Delete all data</b><span>Removes every policy and import record from your workspace. Your profile and preferences stay. Download a backup first.</span></div>
+          <div className="data-row danger-data-row"><div><b>Delete all data</b><span>Removes every policy and import record from your workspace. Your profile and preferences stay. Download a backup first.</span></div>
             <button className="btn secondary danger" disabled={busy("delete")} onClick={() => { void runAction("delete", props.onClearAllAction); }}>
               {busy("delete") ? <><InlineSpinner /> Deleting…</> : <><Trash2 size={14} /> Delete everything</>}
             </button></div>

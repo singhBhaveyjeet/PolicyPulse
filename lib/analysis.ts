@@ -72,7 +72,7 @@ export const customerKey = (p: Policy): string => {
 
 export type Customer = { key: string; name: string; phone: string; email: string; policies: Policy[]; premium: number; nextExpiry: string };
 
-export function groupCustomers(policies: Policy[]): Customer[] {
+export function groupCustomers(policies: Policy[], today: Date = new Date()): Customer[] {
   const map = new Map<string, Customer>();
   for (const p of policies) {
     const k = customerKey(p);
@@ -83,10 +83,12 @@ export function groupCustomers(policies: Policy[]): Customer[] {
     if (!c.phone && p.phone) c.phone = p.phone;
     if (!c.email && p.email) c.email = p.email;
   }
-  const today = new Date();
   for (const c of map.values()) {
-    const upcoming = c.policies.filter((p) => isOpen(p) && daysLeft(p.expiryDate, today) >= 0).map((p) => p.expiryDate).sort();
-    c.nextExpiry = upcoming[0] ?? "";
+    let nextExpiry = "";
+    for (const policy of c.policies) {
+      if (isOpen(policy) && daysLeft(policy.expiryDate, today) >= 0 && (!nextExpiry || policy.expiryDate < nextExpiry)) nextExpiry = policy.expiryDate;
+    }
+    c.nextExpiry = nextExpiry;
   }
   return [...map.values()];
 }
@@ -197,7 +199,9 @@ export function computeStats(policies: Policy[], today: Date = new Date()): Stat
 
 export type Insight = { tone: "critical" | "warn" | "info" | "good"; text: string };
 
-const inr = (n: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n);
+const currencyFormatter = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 });
+const dateFormatter = new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+const inr = (n: number) => currencyFormatter.format(n);
 const plural = (n: number, one: string, many = one + "s") => `${n.toLocaleString("en-IN")} ${n === 1 ? one : many}`;
 const verb = (n: number, one: string, many: string) => (n === 1 ? one : many);
 
@@ -657,7 +661,11 @@ export function buildAnalyticsReport(
 
 // ---------- Formatting ----------
 export const money = (n: number) => inr(n);
-export const dateLabel = (s: string) => (s ? new Date(s + "T00:00:00").toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "—");
+export const dateLabel = (s: string) => {
+  if (!s) return "—";
+  const date = new Date(s + "T00:00:00");
+  return Number.isNaN(date.getTime()) ? "Invalid Date" : dateFormatter.format(date);
+};
 export const initials = (s: string) => s.split(" ").filter(Boolean).slice(0, 2).map((x) => x[0]).join("").toUpperCase() || "?";
 export const dueText = (iso: string) => { const d = daysLeft(iso); return d < 0 ? `${Math.abs(d)} day${d === -1 ? "" : "s"} overdue` : d === 0 ? "Today" : `${d} day${d === 1 ? "" : "s"} left`; };
 

@@ -18,16 +18,9 @@ export default function AuthForm({ mode }: AuthFormProps) {
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState<"form" | "google" | null>(null);
   const [validatingReset, setValidatingReset] = useState(false);
-  const [cursor, setCursor] = useState({ x: -180, y: -180 });
   const isSignup = mode === "signup";
   const isRecovery = mode === "recover";
   const isReset = mode === "reset-password";
-
-  useEffect(() => {
-    const moveCursor = (event: MouseEvent) => setCursor({ x: event.clientX, y: event.clientY });
-    window.addEventListener("mousemove", moveCursor);
-    return () => window.removeEventListener("mousemove", moveCursor);
-  }, []);
 
   useEffect(() => {
     if (!isReset || !isSupabaseConfigured()) return;
@@ -123,13 +116,6 @@ export default function AuthForm({ mode }: AuthFormProps) {
 
   return (
     <main className={styles.page}>
-      <div
-        className={styles.cursorGlow}
-        style={{ transform: `translate3d(${cursor.x - 180}px, ${cursor.y - 180}px, 0)` }}
-        aria-hidden="true"
-      />
-      <div className={styles.noise} aria-hidden="true" />
-      <div className={styles.backdrop} aria-hidden="true" />
       <Link href="/" className={styles.backLink}><ArrowLeft size={15} /> Back to PolicyPulse</Link>
       <div className={styles.content}>
         <aside className={styles.welcomePanel}>
@@ -148,7 +134,7 @@ export default function AuthForm({ mode }: AuthFormProps) {
 
         <section className={styles.card}>
           <Link href="/" className={styles.brand} aria-label="PolicyPulse home">
-            <img src="/policypulse-logo.png" alt="PolicyPulse logo" className={styles.logoImage} />
+            <img src="/policypulse-logo.png" alt="PolicyPulse logo" width={600} height={327} className={styles.logoImage} />
           </Link>
           <div className={styles.heading}>
             <span className={styles.eyebrow}>{isSignup ? "CREATE YOUR WORKSPACE" : isRecovery || isReset ? "ACCOUNT ACCESS" : "YOUR WORKSPACE AWAITS"}</span>
@@ -158,7 +144,7 @@ export default function AuthForm({ mode }: AuthFormProps) {
 
           <div className={styles.authNotice}>
             <ShieldCheck size={17} />
-            <p><strong>Protected workspace.</strong> Sign-in is handled by Supabase Auth. Workspace access is restricted by your project’s row-level security policies.</p>
+            <p><strong>Your account. Your workspace.</strong> Policy records, customer details and preferences stay together when you sign back in.</p>
           </div>
 
           <form className={styles.form} onSubmit={handleSubmit}>

@@ -1,42 +1,41 @@
 "use client";
 import { useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import {
-  Activity, ArrowRight, Bell, CalendarClock, Check, CheckCircle2, ChevronRight, CloudUpload, Download,
-  FileSpreadsheet, FileText, Gauge, LayoutDashboard, LifeBuoy, Lightbulb, LogOut, Mail, MessageCircle, Phone,
-  Pencil, Plus, PlusCircle, Search, Settings as SettingsIcon, ShieldCheck, SlidersHorizontal, Trash2, Upload, Users, X, AlertTriangle,
+  ArrowRight, CalendarClock, Check, CheckCircle2, ChevronRight, CloudUpload, Download,
+  FileSpreadsheet, FileText, Gauge, Lightbulb, Pencil, Plus, PlusCircle, Search,
+  ShieldCheck, SlidersHorizontal, Trash2, Users, X, AlertTriangle,
 } from "lucide-react";
 import type { FollowUp, ImportRecord, Policy, Profile, QueueWindow, Settings, Theme, Workspace } from "@/lib/types";
 import { loadWorkspace, saveWorkspace } from "@/lib/storage";
-import { downloadJSON, downloadTemplate, exportPolicies } from "@/lib/importer";
+import { parseBackup, workspaceFromBackup, type BackupData } from "@/lib/backup";
+import { mergePolicyEdit } from "@/lib/policyEdits";
 import { DEFAULT_SETTINGS, EMPTY_PROFILE, mergeProfile, mergeSettings } from "@/lib/settings";
 import {
   FOLLOW_UP_LABEL, FOLLOW_UP_ORDER, buildInsights, computeStats, dateLabel, daysLeft, dueText, groupCustomers, initials, isOpen, money, rankPriorityRenewals,
-  customerKey, statusOf, whatsappLink, STATUS_ORDER,
+  customerKey, statusOf, STATUS_ORDER,
 } from "@/lib/analysis";
-import { cleanPhone, textKey } from "@/lib/normalize";
-import ImportModal, { type ImportSummary } from "./ImportModal";
+import type { ImportSummary } from "./ImportModal";
 import { InlineSpinner, WorkspaceSkeleton } from "./Loading";
-import { AreaChart } from "./charts";
-import AnalyticsDashboard from "./AnalyticsDashboard";
-import BusinessAnalyticsDashboard from "./BusinessAnalyticsDashboard";
-import PolicyForm from "./PolicyForm";
+import WorkspaceShell from "./WorkspaceShell";
+import ContactActions from "./ContactActions";
+import PolicyNote from "./PolicyNote";
+import Dialog from "./Dialog";
+import { showWorkspaceCreateActions, type WorkspacePage as Page } from "@/lib/navigation";
+import { countRecordsByImport, filterPolicyRecords, filterRenewalQueue, matchesPolicySearch, summarizeRenewals, type PolicySort as SortKey } from "@/lib/views";
 import Onboarding from "./Onboarding";
-import SettingsPage from "./SettingsPage";
-import { Avatar, ColumnChart, Pair, PanelHead, PolicyTable, Stat, StatusPill } from "./ui";
+import { ColumnChart, Pair, PanelHead, PolicyTable, Stat, StatusPill } from "./ui";
 
-type Page = "Overview" | "Policy records" | "Customers" | "Import center" | "Renewal action center" | "Analytics" | "Business Analytics" | "Settings";
-const nav: { label: Page; icon: typeof Activity; group: string }[] = [
-  { label: "Overview", icon: LayoutDashboard, group: "WORKSPACE" },
-  { label: "Policy records", icon: FileText, group: "WORKSPACE" },
-  { label: "Customers", icon: Users, group: "WORKSPACE" },
-  { label: "Import center", icon: CloudUpload, group: "DATA INTELLIGENCE" },
-  { label: "Renewal action center", icon: CalendarClock, group: "DATA INTELLIGENCE" },
-  { label: "Analytics", icon: Activity, group: "INSIGHTS" },
-  { label: "Business Analytics", icon: Gauge, group: "INSIGHTS" },
-  { label: "Settings", icon: SettingsIcon, group: "ACCOUNT" },
-];
+const ImportModal = dynamic(() => import("./ImportModal"), { loading: () => <WorkspacePanelLoading label="Preparing spreadsheet import…" /> });
+const PolicyForm = dynamic(() => import("./PolicyForm"), { loading: () => <WorkspacePanelLoading label="Preparing policy editor…" /> });
+const AnalyticsDashboard = dynamic(() => import("./AnalyticsDashboard"), { loading: () => <WorkspacePanelLoading label="Loading analytics…" /> });
+const BusinessAnalyticsDashboard = dynamic(() => import("./BusinessAnalyticsDashboard"), { loading: () => <WorkspacePanelLoading label="Loading business analytics…" /> });
+const SettingsPage = dynamic(() => import("./SettingsPage"), { loading: () => <WorkspacePanelLoading label="Loading workspace settings…" /> });
 
-type SortKey = "urgent" | "latest" | "premium" | "name" | "imported";
+function WorkspacePanelLoading({ label }: { label: string }) {
+  return <div className="panel view-loading" role="status"><InlineSpinner /> {label}</div>;
+}
+
 type Window = QueueWindow;
 type Toast = { id: number; msg: string; tone: "ok" | "error" };
 
@@ -60,8 +59,6 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
   const [exportCount, setExportCount] = useState(0);
   const [savingPolicyIds, setSavingPolicyIds] = useState<string[]>([]);
   const [deletingPolicyId, setDeletingPolicyId] = useState("");
-  const [savingNoteId, setSavingNoteId] = useState("");
-  const [deletingAll, setDeletingAll] = useState(false);
   const [removingImportIds, setRemovingImportIds] = useState<string[]>([]);
   const [signingOut, setSigningOut] = useState(false);
   const [priorityToday, setPriorityToday] = useState(() => new Date());
@@ -82,7 +79,6 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
   const [form, setForm] = useState<{ editing: Policy | null } | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [banner, setBanner] = useState<ImportSummary | null>(null);
-  const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const workspaceRef = useRef<Workspace>({ policies, imports, profile, settings });
   const lastSavedWorkspaceRef = useRef<Workspace | null>(null);
@@ -198,71 +194,36 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
     return () => clearTimeout(timer);
   }, []);
   useEffect(() => () => {
-    if (noteTimer.current) clearTimeout(noteTimer.current);
     if (saveTimer.current) clearTimeout(saveTimer.current);
   }, []);
 
   // ---- analysis ----
   const stats = useMemo(() => computeStats(policies, priorityToday), [policies, priorityToday]);
   const insights = useMemo(() => buildInsights(policies, stats), [policies, stats]);
-  const customers = useMemo(() => groupCustomers(policies), [policies]);
+  const customers = useMemo(() => groupCustomers(policies, priorityToday), [policies, priorityToday]);
   const insurerNames = useMemo(() => stats.byInsurer.map((b) => b.name), [stats]);
   const typeNames = useMemo(() => stats.byType.map((b) => b.name), [stats]);
   const selected = policies.find((p) => p.id === selectedId) ?? null;
 
-  const matchesSearch = (p: Policy, q: string) => {
-    if (!q) return true;
-    const digits = q.replace(/\D/g, "");
-    if (digits.length >= 3 && p.phone.replace(/\D/g, "").includes(digits)) return true;
-    return [p.customerName, p.email, p.policyNumber, p.insurer, p.policyType, p.phone].some((v) => v.toLowerCase().includes(q));
-  };
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const list = policies.filter((p) =>
-      matchesSearch(p, q) &&
-      (insurerF === "All insurers" || p.insurer === insurerF) &&
-      (typeF === "All types" || p.policyType === typeF) &&
-      (statusF === "All statuses" || (statusF === "Renewed" ? p.followUp === "renewed" : statusF === "Lost" ? p.followUp === "lost" : isOpen(p) && statusOf(p) === statusF)) &&
-      (followF === "All follow-ups" || p.followUp === followF),
-    );
-    const byExpiry = (a: Policy, b: Policy) => a.expiryDate.localeCompare(b.expiryDate);
-    const sorters: Record<SortKey, (a: Policy, b: Policy) => number> = {
-      urgent: (a, b) => Number(!isOpen(a)) - Number(!isOpen(b)) || byExpiry(a, b),
-      latest: (a, b) => byExpiry(b, a),
-      premium: (a, b) => b.premium - a.premium,
-      name: (a, b) => a.customerName.localeCompare(b.customerName),
-      imported: (a, b) => b.importedAt.localeCompare(a.importedAt) || a.sourceRow - b.sourceRow,
-    };
-    return list.sort(sorters[sortBy]);
-  }, [policies, search, insurerF, typeF, statusF, followF, sortBy]); // eslint-disable-line react-hooks/exhaustive-deps
+  const filtered = useMemo(() => filterPolicyRecords(policies, {
+    search, insurer: insurerF, policyType: typeF, status: statusF, followUp: followF, sort: sortBy,
+  }, priorityToday), [policies, search, insurerF, typeF, statusF, followF, sortBy, priorityToday]);
 
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(pageNum, pages);
   const pageRows = filtered.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
 
-  const open = useMemo(() => policies.filter(isOpen), [policies]);
-  const queueCounts = useMemo(() => ({
-    overdue: open.filter((p) => daysLeft(p.expiryDate) < 0).length,
-    "7": open.filter((p) => { const d = daysLeft(p.expiryDate); return d >= 0 && d <= 7; }).length,
-    "14": open.filter((p) => { const d = daysLeft(p.expiryDate); return d >= 0 && d <= 14; }).length,
-    "30": open.filter((p) => { const d = daysLeft(p.expiryDate); return d >= 0 && d <= 30; }).length,
-    "60": open.filter((p) => { const d = daysLeft(p.expiryDate); return d >= 0 && d <= 60; }).length,
-  }), [open]);
-
-  const queue = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    return open
-      .filter((p) => {
-        const d = daysLeft(p.expiryDate);
-        return (windowF === "overdue" ? d < 0 : d >= 0 && d <= Number(windowF)) &&
-          matchesSearch(p, q) && (insurerF === "All insurers" || p.insurer === insurerF);
-      })
-      .sort((a, b) => a.expiryDate.localeCompare(b.expiryDate) || b.premium - a.premium);
-  }, [open, windowF, search, insurerF]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const priorityRenewals = useMemo(() => rankPriorityRenewals(open, priorityToday).slice(0, 20), [open, priorityToday]);
-  const urgentCount = open.filter((p) => daysLeft(p.expiryDate, priorityToday) <= 5).length;
+  const renewals = useMemo(() => summarizeRenewals(policies, priorityToday), [policies, priorityToday]);
+  const queueCounts = renewals.counts;
+  const queue = useMemo(() => filterRenewalQueue(renewals, windowF, search, insurerF), [renewals, windowF, search, insurerF]);
+  const priorityRenewals = useMemo(() => rankPriorityRenewals(renewals.open, priorityToday).slice(0, 20), [renewals, priorityToday]);
+  const importCounts = useMemo(() => countRecordsByImport(policies), [policies]);
+  const recentPolicies = useMemo(() => [...policies].sort((a, b) => b.importedAt.localeCompare(a.importedAt)).slice(0, 5), [policies]);
+  const customerRecords = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return customers.filter((customer) => !query || customer.policies.some((policy) => matchesPolicySearch(policy, query)))
+      .sort((a, b) => b.policies.length - a.policies.length || a.name.localeCompare(b.name));
+  }, [customers, search]);
 
   // ---- actions ----
   async function setFollowUp(id: string, followUp: FollowUp) {
@@ -279,23 +240,16 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
       setSavingPolicyIds((current) => current.filter((policyId) => policyId !== id));
     }
   }
-  function saveNote(id: string, note: string) {
-    if (noteTimer.current) clearTimeout(noteTimer.current);
-    setSavingNoteId(id);
-    noteTimer.current = setTimeout(() => {
-      void (async () => {
-        try {
-        await updateWorkspace((current) => ({
-          ...current,
-          policies: current.policies.map((policy) => policy.id === id ? { ...policy, note } : policy),
-        }));
-        } catch (error) {
-          notify(error instanceof Error ? error.message : "Could not save the policy note.", "error");
-        } finally {
-          setSavingNoteId("");
-        }
-      })();
-    }, 350);
+  async function saveNote(id: string, note: string) {
+    try {
+      await updateWorkspace((current) => ({
+        ...current,
+        policies: current.policies.map((policy) => policy.id === id ? { ...policy, note } : policy),
+      }));
+    } catch (error) {
+      notify(error instanceof Error ? error.message : "Could not save the policy note.", "error");
+      throw error;
+    }
   }
   async function deletePolicy(p: Policy) {
     if (!window.confirm(`Delete ${p.customerName}'s policy ${p.policyNumber}? This cannot be undone.`)) return;
@@ -344,15 +298,13 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
   }
   async function clearAll() {
     if (!window.confirm("Delete ALL policies and import history from your workspace? Download a backup or Excel file first if you need one.")) return;
-    setDeletingAll(true);
     try {
       await updateWorkspace((current) => ({ ...current, policies: [], imports: [] }));
       setBanner(null); setPage("Overview");
       notify("All policy and import data deleted from your workspace.");
     } catch (error) {
       notify(error instanceof Error ? error.message : "Could not delete your workspace data.", "error");
-    } finally {
-      setDeletingAll(false);
+      throw error;
     }
   }
   async function signOut() {
@@ -378,19 +330,25 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
   const stamp = () => new Date().toISOString().slice(0, 10);
   const fileBase = () => `PolicyPulse_${(profile.agency || profile.name || "policies").trim().replace(/[^\w]+/g, "-").replace(/^-|-$/g, "") || "policies"}`;
   async function exportRows(list: Policy[], name?: string) {
-    if (!list.length) { notify("There are no policies to download yet.", "error"); return; }
+    if (!list.length) {
+      const message = "There are no policies to download yet.";
+      notify(message, "error");
+      throw new Error(message);
+    }
     setExportCount((count) => count + 1);
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     try {
+      const { exportPolicies } = await import("@/lib/importer");
       exportPolicies(list, (p) => (isOpen(p) ? statusOf(p) : FOLLOW_UP_LABEL[p.followUp]), name ?? `${fileBase()}_${stamp()}.xlsx`);
       notify(`Downloaded ${list.length.toLocaleString("en-IN")} policies as Excel.`);
     } catch (error) {
       notify(error instanceof Error ? `Could not export policies: ${error.message}` : "Could not export policies.", "error");
+      throw error;
     } finally {
       setExportCount((count) => Math.max(0, count - 1));
     }
   }
-  async function savePolicy(p: Policy) {
+  async function savePolicy(p: Policy, original: Policy | null) {
     const isEdit = policies.some((x) => x.id === p.id);
     if (savingPolicyIds.includes(p.id)) return;
     setSavingPolicyIds((current) => [...current, p.id]);
@@ -398,7 +356,7 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
       await updateWorkspace((current) => ({
         ...current,
         policies: current.policies.some((policy) => policy.id === p.id)
-          ? current.policies.map((policy) => policy.id === p.id ? p : policy)
+          ? current.policies.map((policy) => policy.id === p.id ? (original ? mergePolicyEdit(policy, original, p) : p) : policy)
           : [p, ...current.policies],
       }));
       setForm(null);
@@ -412,42 +370,58 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
     setExportCount((count) => count + 1);
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     try {
+      const { downloadJSON } = await import("@/lib/importer");
       downloadJSON({ app: "PolicyPulse", version: 2, exportedAt: new Date().toISOString(), policies, imports, profile, settings }, `${fileBase()}_backup_${stamp()}.json`);
       notify("Backup downloaded. Keep the file somewhere safe.");
     } catch (error) {
       notify(error instanceof Error ? `Could not download backup: ${error.message}` : "Could not download the backup.", "error");
+      throw error;
     } finally {
       setExportCount((count) => Math.max(0, count - 1));
     }
   }
   async function restoreBackup(file: File) {
-    let data: { app?: string; policies?: Policy[]; imports?: ImportRecord[]; profile?: Profile; settings?: Settings };
+    let data: BackupData;
     try {
-      data = JSON.parse(await file.text()) as typeof data;
-      if (!data || data.app !== "PolicyPulse" || !Array.isArray(data.policies) ||
-        !data.policies.every((p: Policy) => p && typeof p.id === "string" && typeof p.customerName === "string" && typeof p.policyNumber === "string" && /^\d{4}-\d{2}-\d{2}$/.test(p.expiryDate))) {
-        notify("That does not look like a PolicyPulse backup file.", "error");
-        return;
-      }
-      if (!window.confirm(`Replace your Supabase workspace with this backup (${data.policies.length} policies)?`)) return;
+      data = parseBackup(await file.text());
     } catch (error) {
       notify(error instanceof Error ? `Could not read the backup: ${error.message}` : "That file could not be read as a backup.", "error");
-      return;
+      throw error;
     }
-    const nextPolicies = data.policies ?? [];
-    const nextImports = Array.isArray(data.imports) ? data.imports : [];
-    const nextProfile = { ...mergeProfile(data.profile), onboarded: true };
-    const nextSettings = mergeSettings(data.settings);
+    if (!window.confirm(`Replace your Supabase workspace with this backup (${data.policies.length} policies)?`)) return null;
+    const next = workspaceFromBackup(data);
     try {
-      await updateWorkspace(() => ({ policies: nextPolicies, imports: nextImports, profile: nextProfile, settings: nextSettings }));
-      setWindowF(nextSettings.defaultQueueWindow);
-      notify(`Restored ${nextPolicies.length.toLocaleString("en-IN")} policies from backup.`);
+      await updateWorkspace(() => next);
+      setWindowF(next.settings.defaultQueueWindow);
+      notify(`Restored ${next.policies.length.toLocaleString("en-IN")} policies from backup.`);
+      return { profile: next.profile, settings: next.settings };
     } catch (error) {
       notify(error instanceof Error ? `Could not restore the backup: ${error.message}` : "Could not restore the backup.", "error");
+      throw error;
     }
   }
+  const downloadSample = async () => {
+    setExportCount((count) => count + 1);
+    try {
+      const { downloadTemplate } = await import("@/lib/importer");
+      downloadTemplate();
+    } catch (error) {
+      notify(error instanceof Error ? `Could not download sample: ${error.message}` : "Could not download the sample format.", "error");
+    } finally {
+      setExportCount((count) => Math.max(0, count - 1));
+    }
+  };
   const resetFilters = () => { setSearch(""); setInsurerF("All insurers"); setTypeF("All types"); setStatusF("All statuses"); setFollowF("All follow-ups"); };
-  const openCustomer = (name: string, phone: string) => { setSearch(phone || name); setPage("Policy records"); };
+  const navigate = (nextPage: Page) => {
+    setPage(nextPage);
+    // Fields not present in a destination should not hide data there silently.
+    setSearch("");
+    setInsurerF("All insurers");
+    setTypeF("All types");
+    setStatusF("All statuses");
+    setFollowF("All follow-ups");
+  };
+  const openCustomer = (name: string, phone: string) => { resetFilters(); setSearch(phone || name); setPage("Policy records"); };
 
   if (!loaded || loadError) return <WorkspaceSkeleton message="Loading your insurance portfolio…" error={loadError || undefined} onRetryAction={retryWorkspaceLoad} />;
 
@@ -492,9 +466,9 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
       <h2>Start with your own spreadsheets</h2>
       <p>Add the Excel or CSV files you already use. PolicyPulse cleans the data, finds duplicates, ranks renewals by urgency and builds your analysis in seconds. Imported records are saved to your private Supabase workspace.</p>
       <div className="empty-actions">
-        <button className="btn primary" onClick={startImport}><Upload size={15} /> Add Excel / CSV files</button>
-        <button className="btn secondary" onClick={() => setForm({ editing: null })}><PlusCircle size={14} /> Add a policy manually</button>
-        <button className="btn secondary" onClick={downloadTemplate}><Download size={14} /> Download sample format</button>
+        <button className="btn primary" onClick={startImport}><CloudUpload size={16} /> Add Excel / CSV files</button>
+        <button className="btn secondary" onClick={() => setForm({ editing: null })}><PlusCircle size={15} /> Add a policy manually</button>
+        <button className="btn secondary" disabled={exportCount > 0} onClick={() => { void downloadSample(); }}><Download size={15} /> Download sample format</button>
       </div>
       <div className="steps">
         <div><b>01</b><strong>Add files</strong><small>Any insurer, any column order</small></div><ArrowRight size={17} />
@@ -505,43 +479,11 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
   );
 
   return (
-    <div className="shell" data-theme={settings.theme}>
-      <aside className="sidebar">
-        <div className="brand"><img src="/policypulse-logo.png" alt="PolicyPulse logo" className="brand-logo" /></div>
-        <div className="workspace" role="button" tabIndex={0} title="Open settings" onClick={() => setPage("Settings")} onKeyDown={(e) => { if (e.key === "Enter") setPage("Settings"); }}><Avatar photo={profile.photo} name={userName} className="workspace-avatar" /><div><b>{userName}</b><small>{profile.agency || `${policies.length.toLocaleString("en-IN")} policies`}</small></div><SettingsIcon size={15} /></div>
-        {["WORKSPACE", "DATA INTELLIGENCE", "INSIGHTS", "ACCOUNT"].map((group) => (
-          <div className="nav-group" key={group}>
-            <label>{group}</label>
-            {nav.filter((n) => n.group === group).map((n) => {
-              const I = n.icon;
-              return (
-                <button key={n.label} className={`nav-item ${page === n.label ? "active" : ""}`} onClick={() => setPage(n.label)}>
-                  <I size={17} /><span>{n.label}</span>
-                  {n.label === "Renewal action center" && queueCounts["14"] + queueCounts.overdue > 0 && <em>{Math.min(99, queueCounts["14"] + queueCounts.overdue)}</em>}
-                </button>
-              );
-            })}
-          </div>
-        ))}
-        <div className="side-bottom">
-          <div className="help-card"><LifeBuoy size={18} /><b>Add or refresh data</b><p>Upload new files any time. Existing policies are matched by policy number, not duplicated.</p><button onClick={startImport}>Add files <ArrowRight size={13} /></button></div>
-          <div className="profile" role="button" tabIndex={0} title="Open settings" onClick={() => setPage("Settings")} onKeyDown={(e) => { if (e.key === "Enter") setPage("Settings"); }}><Avatar photo={profile.photo} name={userName} className="profile-avatar" /><div><b>{userName}</b><small>{userEmail}</small></div><button className="sign-out" onClick={(e) => { e.stopPropagation(); void signOut(); }} aria-label="Sign out" disabled={signingOut}>{signingOut ? <InlineSpinner /> : <LogOut size={16} />}</button></div>
-        </div>
-      </aside>
-
-      <main className="main">
-        <header className="topbar">
-          <div className="crumb">Workspace <ChevronRight size={14} /><b>{page}</b></div>
-          <div className="top-actions">
-            <span className={`demo-tag ${syncing ? "syncing" : ""}`} title={saveError || "Your records are saved to your authenticated Supabase workspace"} aria-live="polite">
-              {syncing ? <><InlineSpinner /> SYNCING</> : <><i /> {saveError ? "NOT SAVED" : savedAt ? `SYNCED · ${savedAt}` : "SUPABASE WORKSPACE"}</>}
-            </span>
-            <button className="icon-button" aria-label="Urgent renewals" onClick={() => setPage("Renewal action center")}><Bell size={17} />{urgentCount > 0 && <i />}</button>
-            <button className="avatar-btn" onClick={() => setPage("Settings")} aria-label="Open settings"><Avatar photo={profile.photo} name={userName} className="top-avatar" /></button>
-            <button className="sign-out top-sign-out" onClick={() => { void signOut(); }} aria-label="Sign out" disabled={signingOut}>{signingOut ? <InlineSpinner /> : <LogOut size={15} />}</button>
-          </div>
-        </header>
-
+    <WorkspaceShell
+      page={page} onNavigateAction={navigate} profile={profile} userName={userName} userEmail={userEmail}
+      policyCount={policies.length} renewalCount={queueCounts["14"] + queueCounts.overdue}
+      theme={settings.theme} syncing={syncing} saveError={saveError} savedAt={savedAt}
+    >
         <div className="content page-transition" key={page}>
           <section className="welcome">
             <div>
@@ -549,18 +491,15 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
               <h1>{page === "Overview" ? `${greeting}, ${userName.split(" ")[0]}` : page}</h1>
               <p>{subtitle[page]}</p>
             </div>
-            <div className="welcome-actions">
-              {!empty && <button className="btn secondary" disabled={exportCount > 0} onClick={() => { void exportRows(page === "Policy records" ? filtered : policies); }}>
-                {exportCount ? <><InlineSpinner /> Exporting…</> : <><Download size={15} /> {page === "Policy records" ? "Download view (Excel)" : "Download Excel"}</>}
-              </button>}
-              <button className="btn secondary" onClick={() => setForm({ editing: null })}><PlusCircle size={15} /> Add policy</button>
-              <button className="btn primary" onClick={startImport}><Plus size={16} /> Add files</button>
-            </div>
+            {showWorkspaceCreateActions(page, empty) && <div className="welcome-actions">
+              <button className="btn secondary" onClick={() => setForm({ editing: null })}><PlusCircle size={16} /> Add policy</button>
+              <button className="btn primary" onClick={startImport}><Plus size={17} /> Add files</button>
+            </div>}
           </section>
 
           {saveError && <div className="import-warning"><AlertTriangle size={15} /><span>{saveError}</span><button className="text-action" disabled={syncing} onClick={() => { void retryWorkspaceSave(); }}>{syncing ? <><InlineSpinner /> Retrying…</> : "Retry save"}</button></div>}
 
-          {banner && (
+          {banner && page === "Overview" && (
             <div className="success-banner">
               <CheckCircle2 size={18} />
               <div>
@@ -579,31 +518,29 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
           {page === "Overview" && empty && emptyState}
           {page === "Overview" && !empty && (
             <>
-              {insights.length > 0 && (
-                <section className="panel insights">
-                  <PanelHead title="What your data says" subtitle="Generated from your files, updated as you work" tag="AUTO ANALYSIS" />
-                  <ul>{insights.map((i, k) => <li key={k} className={`insight ${i.tone}`}><Lightbulb size={14} /><span>{i.text}</span></li>)}</ul>
-                </section>
-              )}
               <section className="stats">
                 <Stat title="Total policies" value={stats.total.toLocaleString("en-IN")} icon={<FileText size={18} />} tone="blue" foot={`Across ${stats.byInsurer.length} insurer${stats.byInsurer.length === 1 ? "" : "s"}`} />
                 <Stat title="Unique customers" value={stats.customers.toLocaleString("en-IN")} icon={<Users size={18} />} tone="purple" foot={`${stats.multiPolicyCustomers} with multiple policies`} />
                 <Stat title="Expiring in 30 days" value={stats.due30.length.toLocaleString("en-IN")} icon={<CalendarClock size={18} />} tone="amber" foot={stats.expiredOpen.length ? `${stats.expiredOpen.length} already expired` : "Requires follow-up"} />
                 <Stat title="Premium at risk" value={money(stats.premiumAtRisk)} icon={<Gauge size={18} />} tone="green" foot="Due within 30 days" />
               </section>
+              {insights.length > 0 && (
+                <section className="panel insights">
+                  <PanelHead title="What your data says" subtitle="Generated from your files, updated as you work" tag="AUTO ANALYSIS" />
+                  <ul>{insights.map((i, k) => <li key={k} className={`insight ${i.tone}`}><Lightbulb size={14} /><span>{i.text}</span></li>)}</ul>
+                </section>
+              )}
               <section className="panel priority-panel">
                 <PanelHead
                   title="Top 20 Priority Renewals"
                   subtitle="Expiry urgency first, then premium and follow-up status. Renewed and lost policies are excluded."
-                  action={<button className="text-action" onClick={() => setPage("Renewal action center")}>Open action center <ArrowRight size={13} /></button>}
+                  action={<button className="text-action" onClick={() => navigate("Renewal action center")}>Open action center <ArrowRight size={13} /></button>}
                 />
                 <div className="priority-list">
                   {priorityRenewals.map((policy, index) => {
                     const days = daysLeft(policy.expiryDate, priorityToday);
                     const band = days < 0 ? "expired" : days <= 5 ? "critical" : days <= 14 ? "urgent" : days <= 30 ? "attention" : "upcoming";
                     const bandLabel = band === "expired" ? "Expired" : band[0].toUpperCase() + band.slice(1);
-                    const phoneKey = cleanPhone(policy.phone).key;
-                    const wa = whatsappLink(policy, settings.whatsappTemplate, userName);
                     return (
                       <div className="priority-row" key={policy.id}>
                         <span className="priority-rank">{String(index + 1).padStart(2, "0")}</span>
@@ -624,10 +561,8 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
                           </button>}
                         </div>
                         <div className="priority-actions">
-                          {phoneKey ? <a className="action-btn" href={`tel:${phoneKey}`} title="Call customer" aria-label={`Call ${policy.customerName}`}><Phone size={14} /></a> : <span className="action-btn off" title="No phone number"><Phone size={14} /></span>}
-                          {wa ? <a className="action-btn" href={wa} target="_blank" rel="noreferrer" title="Send WhatsApp" aria-label={`WhatsApp ${policy.customerName}`}><MessageCircle size={14} /></a> : <span className="action-btn off" title="No valid mobile number"><MessageCircle size={14} /></span>}
-                          {policy.email ? <a className="action-btn" href={`mailto:${policy.email}?subject=${encodeURIComponent(`Policy ${policy.policyNumber} renewal`)}`} title="Email customer" aria-label={`Email ${policy.customerName}`}><Mail size={14} /></a> : <span className="action-btn off" title="No email address"><Mail size={14} /></span>}
-                          <button className="action-btn" onClick={() => setSelectedId(policy.id)} title="View details and follow-up notes" aria-label={`View ${policy.customerName} details and notes`}><Pencil size={14} /></button>
+                          <ContactActions policy={policy} template={settings.whatsappTemplate} agent={userName} />
+                          <button className="action-btn" onClick={() => setSelectedId(policy.id)} title="View details and follow-up notes" aria-label={`View ${policy.customerName} details and notes`}><Pencil size={15} /></button>
                         </div>
                       </div>
                     );
@@ -642,7 +577,7 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
                     {stats.byInsurer.slice(0, 8).map((x, i) => (
                       <button className="insurer-row" key={x.name} onClick={() => { resetFilters(); setInsurerF(x.name); setPage("Policy records"); }}>
                         <div className={`insurer-mark mark-${i % 5}`}>{x.name.split(" ").map((s) => s[0]).join("").slice(0, 3).toUpperCase()}</div>
-                        <div className="insurer-main"><div className="between"><b>{x.name}</b><span>{x.count.toLocaleString("en-IN")} policies</span></div><div className="track"><i style={{ width: `${Math.max(5, (x.count / stats.total) * 100)}%` }} /></div></div>
+                        <div className="insurer-main"><div className="between"><b>{x.name}</b><span>{x.count.toLocaleString("en-IN")} policies</span></div><div className="track"><i style={{ width: `${(x.count / stats.total) * 100}%` }} /></div></div>
                         <div className="due-count"><b>{x.due30}</b><small>due in 30d</small></div><ChevronRight size={15} />
                       </button>
                     ))}
@@ -657,7 +592,7 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
                     <div><b>{stats.due30.length}</b><span>Expiring in 30 days</span></div>
                     <div><b>{money(stats.premiumAtRisk)}</b><span>Premium at risk</span></div>
                   </div>
-                  <button className="panel-link" onClick={() => setPage("Renewal action center")}>Open action center <ArrowRight size={14} /></button>
+                  <button className="panel-link" onClick={() => navigate("Renewal action center")}>Open action center <ArrowRight size={14} /></button>
                 </div>
               </section>
               <section className="panel" style={{ marginBottom: 17 }}>
@@ -667,7 +602,7 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
               <section className="lower">
                 <div className="panel table-panel">
                   <PanelHead title="Most recently imported" subtitle="Latest records from your files" action={<button className="text-action" onClick={() => { setSortBy("imported"); setPage("Policy records"); }}>View all <ArrowRight size={13} /></button>} />
-                  <PolicyTable policies={[...policies].sort((a, b) => b.importedAt.localeCompare(a.importedAt)).slice(0, 5)} onSelectAction={(p) => setSelectedId(p.id)} />
+                  <PolicyTable policies={recentPolicies} onSelectAction={(p) => setSelectedId(p.id)} />
                 </div>
                 <div className="panel">
                   <PanelHead title="Recent imports" subtitle="Files you have added" />
@@ -706,7 +641,6 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
           {/* ---------------- SETTINGS ---------------- */}
           {page === "Settings" && (
             <SettingsPage
-              key={JSON.stringify([profile, { ...settings, theme: "" }])}
               userEmail={userEmail} profile={profile} settings={settings} policies={policies}
               onSaveProfileAction={async (p) => {
                 await updateWorkspace((current) => ({ ...current, profile: p }));
@@ -727,11 +661,10 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
           {/* ---------------- CUSTOMERS ---------------- */}
           {page === "Customers" && (empty ? emptyState : (
             <section className="panel directory">
-              <PanelHead title="Customer directory" subtitle="Policies are grouped by mobile number (or email, then name)" tag={`${customers.length.toLocaleString("en-IN")} customers`} />
-              <div className="toolbar"><div className="search"><Search size={15} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search customers…" /></div></div>
+              <PanelHead title="Customer directory" subtitle="Policies are grouped by mobile number (or email, then name)" tag={`${customerRecords.length.toLocaleString("en-IN")} customers`} />
+              <div className="toolbar"><div className="search"><Search size={16} aria-hidden="true" /><input aria-label="Search customers" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search customers…" /></div></div>
               {(() => {
-                const q = search.trim().toLowerCase();
-                const list = customers.filter((c) => !q || c.policies.some((p) => matchesSearch(p, q))).sort((a, b) => b.policies.length - a.policies.length || a.name.localeCompare(b.name));
+                const list = customerRecords;
                 return (
                   <>
                     <div className="customer-grid">
@@ -742,7 +675,7 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
                             <div><b>{c.name}</b><span>{c.phone || c.email || "No contact details"}</span><small>{c.policies.length} polic{c.policies.length === 1 ? "y" : "ies"} · {money(c.premium)}{c.nextExpiry ? ` · next ${dateLabel(c.nextExpiry)}` : ""}</small></div>
                             <ArrowRight size={15} />
                           </button>
-                          <button className="customer-delete" onClick={() => deleteCustomer(c.name, c.policies.map((p) => p.id))} aria-label={`Delete ${c.name}`} title="Delete customer and all their policies"><Trash2 size={14} /></button>
+                          <button className="customer-delete" disabled={deletingPolicyId !== ""} onClick={() => { void deleteCustomer(c.name, c.policies.map((p) => p.id)); }} aria-label={`Delete ${c.name}`} title="Delete customer and all their policies"><Trash2 size={14} /></button>
                         </div>
                       ))}
                     </div>
@@ -760,8 +693,8 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
               <div className="import-hero">
                 <div className="hero-icon"><CloudUpload size={25} /></div>
                 <div><h2>Add insurance data</h2><p>Upload XLSX, XLS or CSV files from any insurer. Re-upload whenever you get fresh sheets — matching policies are updated, not duplicated.</p></div>
-                <button className="btn secondary" onClick={downloadTemplate}><Download size={14} /> Sample format</button>
-                <button className="btn primary" onClick={startImport}><Upload size={15} /> Add files</button>
+                <button className="btn secondary" disabled={exportCount > 0} onClick={() => { void downloadSample(); }}><Download size={15} /> Sample format</button>
+                <button className="btn primary" onClick={startImport}><CloudUpload size={16} /> Add files</button>
               </div>
               <div className="steps">
                 <div><b>01</b><strong>Add files</strong><small>Several at once</small></div><ArrowRight size={17} />
@@ -771,7 +704,7 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
               <PanelHead title="Import history" subtitle="Files imported into your Supabase workspace" />
               {!imports.length && <div className="empty"><FileSpreadsheet size={20} /><b>No files imported yet</b><span>Your imports will be listed here.</span></div>}
               {imports.map((x) => {
-                const live = policies.filter((p) => p.importId === x.id).length;
+                const live = importCounts.get(x.id) ?? 0;
                 return (
                   <div className="history-row" key={x.id}>
                     <div className="file-icon"><FileSpreadsheet size={17} /></div>
@@ -782,15 +715,7 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
                   </div>
                 );
               })}
-              <div className="danger-zone">
-                <div><b>Your data</b><span>Policies and import history are stored in your signed-in Supabase workspace. Download a backup before deleting records or switching projects.</span></div>
-                <button className="btn secondary" disabled={empty || exportCount > 0} onClick={() => { void exportRows(policies); }}>
-                  {exportCount ? <><InlineSpinner /> Exporting…</> : <><Download size={14} /> Download Excel</>}
-                </button>
-                <button className="btn secondary danger" disabled={empty || deletingAll} onClick={() => { void clearAll(); }}>
-                  {deletingAll ? <><InlineSpinner /> Deleting…</> : <><Trash2 size={14} /> Delete all data</>}
-                </button>
-              </div>
+              <div className="import-data-note"><ShieldCheck size={16} /><p>Imported records belong to your account. Full exports, backups, restores and workspace deletion are managed in <button className="text-action" onClick={() => setPage("Settings")}>Settings → Data & backup</button>.</p></div>
             </section>
           )}
 
@@ -798,24 +723,22 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
           {page === "Renewal action center" && (empty ? emptyState : (
             <section className="panel directory">
               <PanelHead title="Priority renewal queue" subtitle="Call, message and mark each renewal as you go. Closed items leave the queue." action={
-                <button className="btn secondary" disabled={exportCount > 0} onClick={() => { void exportRows(queue, "renewal-queue.xlsx"); }}>
+                <button className="btn secondary" disabled={exportCount > 0 || !queue.length} onClick={() => { void exportRows(queue, "renewal-queue.xlsx").catch(() => undefined); }}>
                   {exportCount ? <><InlineSpinner /> Exporting…</> : <><Download size={14} /> Export</>}
                 </button>
               } />
               <div className="chips queue-chips">
                 {([["overdue", "Overdue"], ["7", "Next 7 days"], ["14", "Next 14 days"], ["30", "Next 30 days"], ["60", "Next 60 days"]] as [Window, string][]).map(([k, label]) => (
-                  <button key={k} className={`chip-btn ${windowF === k ? "active" : ""} ${k === "overdue" ? "late" : ""}`} onClick={() => setWindowF(k)}>{label} <b>{queueCounts[k]}</b></button>
+                  <button key={k} aria-pressed={windowF === k} className={`chip-btn ${windowF === k ? "active" : ""} ${k === "overdue" ? "late" : ""}`} onClick={() => setWindowF(k)}>{label} <b>{queueCounts[k]}</b></button>
                 ))}
               </div>
               <div className="toolbar">
-                <div className="search"><Search size={15} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, phone, policy number…" /></div>
-                <select value={insurerF} onChange={(e) => setInsurerF(e.target.value)}><option>All insurers</option>{insurerNames.map((i) => <option key={i}>{i}</option>)}</select>
+                <div className="search"><Search size={16} aria-hidden="true" /><input aria-label="Search policies" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, phone, policy number…" /></div>
+                <select aria-label="Filter by insurer" value={insurerF} onChange={(e) => setInsurerF(e.target.value)}><option>All insurers</option>{insurerNames.map((i) => <option key={i}>{i}</option>)}</select>
               </div>
               <div className="queue">
                 {queue.slice(0, 100).map((p) => {
-                  const d = daysLeft(p.expiryDate);
-                  const wa = whatsappLink(p, settings.whatsappTemplate, userName);
-                  const phoneKey = cleanPhone(p.phone).key;
+                  const d = daysLeft(p.expiryDate, priorityToday);
                   return (
                     <div className="queue-row" key={p.id}>
                       <div className={`days-badge ${d <= 5 ? "critical" : d <= 14 ? "urgent" : "attention"}`}><b>{Math.abs(d)}</b><small>{d < 0 ? "LATE" : d === 1 ? "DAY" : "DAYS"}</small></div>
@@ -825,10 +748,8 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
                         <small>{dateLabel(p.expiryDate)} · {dueText(p.expiryDate)}{p.premium ? ` · ${money(p.premium)}` : ""}</small>
                       </button>
                       <div className="queue-actions">
-                        {phoneKey ? <a className="action-btn" href={`tel:${phoneKey}`} title="Call"><Phone size={14} /></a> : <span className="action-btn off" title="No phone"><Phone size={14} /></span>}
-                        {wa ? <a className="action-btn" href={wa} target="_blank" rel="noreferrer" title="WhatsApp"><MessageCircle size={14} /></a> : <span className="action-btn off" title="No valid mobile"><MessageCircle size={14} /></span>}
-                        {p.email ? <a className="action-btn" href={`mailto:${p.email}?subject=${encodeURIComponent(`Policy ${p.policyNumber} renewal`)}`} title="Email"><Mail size={14} /></a> : <span className="action-btn off" title="No email"><Mail size={14} /></span>}
-                        <select className="followup-select" value={p.followUp} disabled={savingPolicyIds.includes(p.id)} onChange={(e) => { void setFollowUp(p.id, e.target.value as FollowUp); }} aria-label="Follow-up status">
+                        <ContactActions policy={p} template={settings.whatsappTemplate} agent={userName} />
+                        <select className="followup-select" value={p.followUp} disabled={savingPolicyIds.includes(p.id)} onChange={(e) => { void setFollowUp(p.id, e.target.value as FollowUp); }} aria-label={`Follow-up status for ${p.customerName}`}>
                           {FOLLOW_UP_ORDER.map((k) => <option key={k} value={k}>{FOLLOW_UP_LABEL[k]}</option>)}
                         </select>
                         {savingPolicyIds.includes(p.id) && <InlineSpinner label="Updating renewal status" />}
@@ -845,15 +766,15 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
           {/* ---------------- POLICY RECORDS ---------------- */}
           {page === "Policy records" && (empty ? emptyState : (
             <section className="panel directory">
-              <PanelHead title="All policy records" subtitle="Search, filter and inspect source records across your files." action={<button className="btn secondary" disabled={exportCount > 0} onClick={() => { void exportRows(filtered); }}>
+              <PanelHead title="All policy records" subtitle="Search, filter and inspect source records across your files." action={<button className="btn secondary" disabled={exportCount > 0 || !filtered.length} onClick={() => { void exportRows(filtered).catch(() => undefined); }}>
                 {exportCount ? <><InlineSpinner /> Exporting…</> : <><Download size={14} /> Export</>}
               </button>} />
               <div className="toolbar">
-                <div className="search"><Search size={15} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, phone, policy number…" /></div>
-                <select value={insurerF} onChange={(e) => setInsurerF(e.target.value)}><option>All insurers</option>{insurerNames.map((i) => <option key={i}>{i}</option>)}</select>
-                <select value={typeF} onChange={(e) => setTypeF(e.target.value)}><option>All types</option>{typeNames.map((t) => <option key={t}>{t}</option>)}</select>
-                <select value={statusF} onChange={(e) => setStatusF(e.target.value)}><option>All statuses</option>{STATUS_ORDER.map((s) => <option key={s}>{s}</option>)}<option>Renewed</option><option>Lost</option></select>
-                <select value={followF} onChange={(e) => setFollowF(e.target.value)}><option>All follow-ups</option>{FOLLOW_UP_ORDER.map((k) => <option key={k} value={k}>{FOLLOW_UP_LABEL[k]}</option>)}</select>
+                <div className="search"><Search size={16} aria-hidden="true" /><input aria-label="Search policies" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search name, phone, policy number…" /></div>
+                <select aria-label="Filter by insurer" value={insurerF} onChange={(e) => setInsurerF(e.target.value)}><option>All insurers</option>{insurerNames.map((i) => <option key={i}>{i}</option>)}</select>
+                <select aria-label="Filter by policy type" value={typeF} onChange={(e) => setTypeF(e.target.value)}><option>All types</option>{typeNames.map((t) => <option key={t}>{t}</option>)}</select>
+                <select aria-label="Filter by renewal urgency" value={statusF} onChange={(e) => setStatusF(e.target.value)}><option>All statuses</option>{STATUS_ORDER.map((s) => <option key={s}>{s}</option>)}<option>Renewed</option><option>Lost</option></select>
+                <select aria-label="Filter by follow-up status" value={followF} onChange={(e) => setFollowF(e.target.value)}><option>All follow-ups</option>{FOLLOW_UP_ORDER.map((k) => <option key={k} value={k}>{FOLLOW_UP_LABEL[k]}</option>)}</select>
                 <select value={sortBy} onChange={(e) => setSortBy(e.target.value as SortKey)} aria-label="Sort">
                   <option value="urgent">Most urgent first</option><option value="latest">Latest expiry first</option><option value="premium">Highest premium</option><option value="name">Customer A–Z</option><option value="imported">Recently imported</option>
                 </select>
@@ -873,33 +794,26 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
 
           <footer className="footer"><span>© 2026 PolicyPulse · Insurance data intelligence</span><span><i /> Private Supabase workspace</span></footer>
         </div>
-      </main>
 
       {/* ---------------- POLICY DRAWER ---------------- */}
       {selected && (
-        <div className="overlay" onClick={() => setSelectedId(null)}>
-          <aside className="drawer" onClick={(e) => e.stopPropagation()}>
-            <div className="drawer-head"><div><small>POLICY RECORD</small><h2>Policy details</h2></div><button className="icon-button" onClick={() => setSelectedId(null)} aria-label="Close"><X size={18} /></button></div>
+        <Dialog variant="drawer" label={`Policy details for ${selected.customerName}`} busy={deletingPolicyId === selected.id} onCloseAction={() => setSelectedId(null)}>
+            <div className="drawer-head"><div><small>POLICY RECORD</small><h2>Policy details</h2></div><button className="icon-button" disabled={deletingPolicyId === selected.id} onClick={() => setSelectedId(null)} aria-label="Close"><X size={18} /></button></div>
             <div className="customer-summary"><div className="large-avatar">{initials(selected.customerName)}</div><div><h3>{selected.customerName}</h3><p>{selected.phone || "No phone number"}</p><span>{selected.email || "No email provided"}</span></div></div>
             <div className="status-row"><StatusPill policy={selected} /><span>{isOpen(selected) ? dueText(selected.expiryDate) : FOLLOW_UP_LABEL[selected.followUp]}</span></div>
 
             <div className="drawer-section">
               <h4>FOLLOW-UP</h4>
-              <div className="contact-row">
-                {cleanPhone(selected.phone).key ? <a className="btn secondary" href={`tel:${cleanPhone(selected.phone).key}`}><Phone size={13} /> Call</a> : null}
-                {whatsappLink(selected, settings.whatsappTemplate, userName) ? <a className="btn secondary" href={whatsappLink(selected, settings.whatsappTemplate, userName)} target="_blank" rel="noreferrer"><MessageCircle size={13} /> WhatsApp</a> : null}
-                {selected.email ? <a className="btn secondary" href={`mailto:${selected.email}`}><Mail size={13} /> Email</a> : null}
-              </div>
+              <fieldset className="form-fieldset" disabled={deletingPolicyId === selected.id}>
+              <div className="contact-row"><ContactActions policy={selected} template={settings.whatsappTemplate} agent={userName} variant="buttons" emailSubject={false} /></div>
               <label className="field-label">Status
-                <select value={selected.followUp} disabled={savingPolicyIds.includes(selected.id)} onChange={(e) => { void setFollowUp(selected.id, e.target.value as FollowUp); }}>
+                <select aria-label="Follow-up status" value={selected.followUp} disabled={savingPolicyIds.includes(selected.id)} onChange={(e) => { void setFollowUp(selected.id, e.target.value as FollowUp); }}>
                   {FOLLOW_UP_ORDER.map((k) => <option key={k} value={k}>{FOLLOW_UP_LABEL[k]}</option>)}
                 </select>
                 {savingPolicyIds.includes(selected.id) && <InlineSpinner label="Updating renewal status" />}
               </label>
-              <label className="field-label">Notes
-                <textarea key={selected.id} defaultValue={selected.note} rows={3} placeholder="e.g. Asked to call back after Diwali" onChange={(e) => saveNote(selected.id, e.target.value)} />
-                {savingNoteId === selected.id && <small className="note-saving"><InlineSpinner /> Saving note…</small>}
-              </label>
+              <PolicyNote key={selected.id} policy={selected} onSaveAction={saveNote} />
+              </fieldset>
             </div>
 
             <div className="drawer-section">
@@ -919,7 +833,7 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
             </div>
 
             {(() => {
-              const others = policies.filter((p) => p.id !== selected.id && textKey(p.customerName) === textKey(selected.customerName) && p.phone === selected.phone);
+              const others = policies.filter((p) => p.id !== selected.id && customerKey(p) === customerKey(selected));
               return others.length > 0 && (
                 <div className="drawer-section">
                   <h4>OTHER POLICIES OF THIS CUSTOMER</h4>
@@ -932,14 +846,10 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
               <button className="btn secondary danger" disabled={deletingPolicyId === selected.id} onClick={() => { void deletePolicy(selected); }}>
                 {deletingPolicyId === selected.id ? <><InlineSpinner /> Deleting…</> : <><Trash2 size={14} /> Delete policy</>}
               </button>
-              <button className="btn secondary danger" disabled={deletingPolicyId === selected.id} onClick={() => { void deleteCustomer(selected.customerName, policies.filter((p) => customerKey(p) === customerKey(selected)).map((p) => p.id)); }}>
-                {deletingPolicyId === selected.id ? <><InlineSpinner /> Deleting…</> : <><Trash2 size={14} /> Delete customer</>}
-              </button>
-              <button className="btn secondary" onClick={() => setForm({ editing: selected })}><Pencil size={14} /> Edit</button>
-              <button className="btn primary" onClick={() => setSelectedId(null)}>Done</button>
+              <button className="btn secondary" onClick={() => setForm({ editing: selected })} disabled={deletingPolicyId === selected.id}><Pencil size={14} /> Edit</button>
+              <button className="btn primary" onClick={() => setSelectedId(null)} disabled={deletingPolicyId === selected.id}>Done</button>
             </div>
-          </aside>
-        </div>
+        </Dialog>
       )}
 
       {showImport && <ImportModal existing={policies} onDoneAction={onImported} onCloseAction={() => setShowImport(false)} />}
@@ -947,6 +857,6 @@ export default function PolicyPulseApp({ userId, userEmail, onSignOutAction }: {
       <div className="toasts" aria-live="polite">
         {toasts.map((t) => <div key={t.id} className={`toast ${t.tone}`}>{t.tone === "ok" ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}<span>{t.msg}</span></div>)}
       </div>
-    </div>
+    </WorkspaceShell>
   );
 }

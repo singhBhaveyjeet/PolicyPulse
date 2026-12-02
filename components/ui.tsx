@@ -1,10 +1,9 @@
 "use client";
 import type { ReactNode } from "react";
-import { Activity, AlertTriangle, ChevronRight, Database, MoreHorizontal, Search } from "lucide-react";
+import { Activity, AlertTriangle, CheckCircle2, ChevronRight, Clock3, Database, Search } from "lucide-react";
 import type { Policy, Theme } from "@/lib/types";
 import { THEMES } from "@/lib/settings";
-import { FOLLOW_UP_LABEL, compactMoney, dateLabel, dueText, initials, money, statusOf } from "@/lib/analysis";
-import type { MonthBucket } from "@/lib/analysis";
+import { FOLLOW_UP_LABEL, dateLabel, dueText, initials, money, statusOf } from "@/lib/analysis";
 
 export function Avatar({ photo, name, className = "" }: { photo?: string; name: string; className?: string }) {
   return (
@@ -20,8 +19,7 @@ export function Stat({ title, value, icon, tone, foot }: { title: string; value:
       <div className="stat-top"><span>{title}</span><div className={`stat-icon ${tone}`}>{icon}</div></div>
       <div className={`stat-value ${String(value).startsWith("₹") ? "currency" : ""}`}>{value}</div>
       <div className="stat-foot">
-        <span>{tone === "amber" ? <AlertTriangle size={12} /> : tone === "green" ? <Activity size={12} /> : <Database size={12} />} {foot}</span>
-        <div className={`spark ${tone}`}><i /><i /><i /><i /><i /><i /></div>
+        <span>{tone === "amber" ? <AlertTriangle size={13} /> : tone === "green" ? <Activity size={13} /> : <Database size={13} />} {foot}</span>
       </div>
     </div>
   );
@@ -31,7 +29,7 @@ export function PanelHead({ title, subtitle, tag, action }: { title: string; sub
   return (
     <div className="panel-head">
       <div><h2>{title}</h2><p>{subtitle}</p></div>
-      {action || (tag ? <span className="soft-tag">{tag}</span> : <MoreHorizontal size={18} className="muted" />)}
+      {action || (tag ? <span className="soft-tag">{tag}</span> : null)}
     </div>
   );
 }
@@ -41,17 +39,18 @@ export function Pair({ label, value }: { label: string; value: string }) {
 }
 
 export function StatusPill({ policy }: { policy: Policy }) {
-  if (policy.followUp === "renewed") return <span className="status status-renewed">Renewed</span>;
+  if (policy.followUp === "renewed") return <span className="status status-renewed"><CheckCircle2 size={12} aria-hidden="true" />Renewed</span>;
   if (policy.followUp === "lost") return <span className="status status-lost">Lost</span>;
   const st = statusOf(policy);
-  return <span className={`status status-${st.toLowerCase().replace(/ /g, "-")}`}>{st}</span>;
+  return <span className={`status status-${st.toLowerCase().replace(/ /g, "-")}`}><Clock3 size={12} aria-hidden="true" />{st}</span>;
 }
 
 export function PolicyTable({ policies, onSelectAction }: { policies: Policy[]; onSelectAction: (p: Policy) => void }) {
   return (
     <div className="table-scroll">
       <table className="policy-table">
-        <thead><tr><th>CUSTOMER</th><th>POLICY NUMBER</th><th>INSURER</th><th>TYPE</th><th>EXPIRY DATE</th><th>PREMIUM</th><th>STATUS</th><th /></tr></thead>
+        <caption className="pp-sr-only">Policy records, premium amounts and renewal status. Use the view policy button to open details.</caption>
+        <thead><tr><th scope="col">CUSTOMER</th><th scope="col">POLICY NUMBER</th><th scope="col">INSURER</th><th scope="col">TYPE</th><th scope="col">EXPIRY DATE</th><th scope="col">PREMIUM</th><th scope="col">STATUS</th><th scope="col"><span className="pp-sr-only">View policy</span></th></tr></thead>
         <tbody>
           {policies.map((p, i) => (
             <tr key={p.id} onClick={() => onSelectAction(p)}>
@@ -62,7 +61,7 @@ export function PolicyTable({ policies, onSelectAction }: { policies: Policy[]; 
               <td><div className="expiry"><b>{dateLabel(p.expiryDate)}</b><span>{dueText(p.expiryDate)}</span></div></td>
               <td><b>{p.premium ? money(p.premium) : "—"}</b></td>
               <td><StatusPill policy={p} />{(p.followUp === "contacted" || p.followUp === "interested") && <small className={`sub-note follow-up-${p.followUp}`}>{FOLLOW_UP_LABEL[p.followUp]}</small>}</td>
-              <td><ChevronRight size={15} /></td>
+              <td><button type="button" className="table-record-action" aria-label={`View policy ${p.policyNumber} for ${p.customerName}`} onClick={(event) => { event.stopPropagation(); onSelectAction(p); }}><ChevronRight size={16} aria-hidden="true" /></button></td>
             </tr>
           ))}
           {!policies.length && <tr><td colSpan={8}><div className="empty"><Search size={20} /><b>No matching policies</b><span>Try changing the search or filters.</span></div></td></tr>}
@@ -82,7 +81,7 @@ export function BarList({ items }: { items: BarItem[] }) {
       {items.map((i) => (
         <div className="bar-row" key={i.label}>
           <div className="bar-top"><b>{i.label}</b><span>{i.display}</span></div>
-          <div className="track"><i style={{ width: `${max ? Math.max(3, (i.value / max) * 100) : 0}%` }} /></div>
+          <div className="track"><i style={{ width: `${max ? (i.value / max) * 100 : 0}%` }} /></div>
           {i.hint && <small>{i.hint}</small>}
         </div>
       ))}
@@ -90,21 +89,7 @@ export function BarList({ items }: { items: BarItem[] }) {
   );
 }
 
-export function ColumnChart({ buckets, metric = "count" }: { buckets: MonthBucket[]; metric?: "count" | "premium" }) {
-  const val = (b: MonthBucket) => (metric === "count" ? b.count : b.premium);
-  const max = Math.max(1, ...buckets.map(val));
-  return (
-    <div className="col-chart">
-      {buckets.map((b) => (
-        <div className="col" key={b.key} title={`${b.count} policies · ${money(b.premium)}`}>
-          <span className="col-count">{val(b) ? (metric === "count" ? val(b) : compactMoney(val(b))) : ""}</span>
-          <div className="col-bar"><i style={{ height: `${val(b) ? Math.max(6, (val(b) / max) * 100) : 0}%` }} /></div>
-          <span className="col-label">{b.label}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
+export { ColumnChart } from "./charts";
 
 export function ThemePicker({ value, onChangeAction, disabled = false }: { value: Theme; onChangeAction: (t: Theme) => void; disabled?: boolean }) {
   return (

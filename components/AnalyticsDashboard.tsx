@@ -152,7 +152,7 @@ export default function AnalyticsDashboard({ policies, today, insurers, policyTy
           <PanelHead title="Renewal funnel" subtitle="Current follow-up snapshot for the filtered expiry cohort." />
           <div className="analytics-funnel">
             {report.funnel.map((step) => (
-              <div className="analytics-funnel-step" key={step.key}>
+              <div className="analytics-funnel-step" key={step.key} tabIndex={0} aria-label={`${step.label}: ${step.count} policies${step.conversion === null ? "" : `, ${percent(step.conversion)} from previous stage`}`} title={`${step.label}: ${step.count} policies`}>
                 <div><b>{step.label}</b><span>{step.count.toLocaleString("en-IN")}</span></div>
                 <div className="analytics-funnel-track"><i style={{ width: `${kpis.totalPolicies ? (step.count / kpis.totalPolicies) * 100 : 0}%` }} /></div>
                 {step.conversion !== null && <small>{percent(step.conversion)} from previous stage</small>}
@@ -179,7 +179,7 @@ export default function AnalyticsDashboard({ policies, today, insurers, policyTy
         <PanelHead title="Insurance company performance" subtitle="Compare insurer contribution, renewal exposure, and recorded outcomes." />
         <div className="analytics-performance-chart"><div className="chart-pad"><div className="analytics-share-list">
           {report.insurers.slice(0, 6).map((insurer) => (
-            <div key={insurer.name}><div><b>{insurer.name}</b><span>{premiumShare(insurer)}</span></div><i><em style={{ width: `${report.kpis.totalPremium ? (insurer.premium / report.kpis.totalPremium) * 100 : 0}%` }} /></i></div>
+            <div key={insurer.name} tabIndex={0} title={`${insurer.name}: ${money(insurer.premium)}, ${insurer.policyCount} policies`}><div><b>{insurer.name}</b><span>{premiumShare(insurer)}</span></div><i><em style={{ width: `${report.kpis.totalPremium ? (insurer.premium / report.kpis.totalPremium) * 100 : 0}%` }} /></i></div>
           ))}
           {!report.insurers.length && <div className="empty">No insurer data matches these filters.</div>}
         </div></div></div>

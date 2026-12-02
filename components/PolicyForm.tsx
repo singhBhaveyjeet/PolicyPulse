@@ -6,11 +6,12 @@ import { newId, todayISO } from "@/lib/build";
 import { cleanEmail, cleanPhone, cleanText, makePolicyKey, normalizePolicyType, textKey, toISODate } from "@/lib/normalize";
 import { FOLLOW_UP_LABEL, FOLLOW_UP_ORDER } from "@/lib/analysis";
 import { InlineSpinner } from "./Loading";
+import Dialog from "./Dialog";
 
 type Props = {
   editing: Policy | null; // null = add a new policy
   existing: Policy[];
-  onSaveAction: (p: Policy) => Promise<void>;
+  onSaveAction: (p: Policy, original: Policy | null) => Promise<void>;
   onCloseAction: () => void;
 };
 
@@ -98,7 +99,7 @@ export default function PolicyForm({ editing, existing, onSaveAction, onCloseAct
     setSaving(true);
     setSaveError("");
     try {
-      await onSaveAction(policy);
+      await onSaveAction(policy, editing);
     } catch (error) {
       setSaveError(error instanceof Error ? error.message : "Could not save this policy. Please try again.");
     } finally {
@@ -109,19 +110,20 @@ export default function PolicyForm({ editing, existing, onSaveAction, onCloseAct
   const err = (k: string) => (errors[k] ? <small className="field-error">{errors[k]}</small> : null);
 
   return (
-    <div className="modal-overlay" onClick={() => { if (!saving) onCloseAction(); }}>
-      <div className="modal" aria-busy={saving} onClick={(e) => e.stopPropagation()}>
+    <Dialog label={editing ? "Edit policy" : "Add a new policy"} busy={saving} onCloseAction={onCloseAction}>
+        <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+        <fieldset className="form-fieldset" disabled={saving}>
         <div className="modal-head">
           <div className="modal-title">
             <div className="hero-icon">{editing ? <Save size={20} /> : <PlusCircle size={20} />}</div>
             <div><h2>{editing ? "Edit policy" : "Add a new policy"}</h2><p>{editing ? "Changes are saved straight away and included in your next Excel download." : "Enter one policy by hand. It joins your data and your analysis instantly."}</p></div>
           </div>
-          <button className="icon-button" onClick={onCloseAction} aria-label="Close" disabled={saving}><X size={18} /></button>
+          <button type="button" className="icon-button" onClick={onCloseAction} aria-label="Close" disabled={saving}><X size={18} /></button>
         </div>
 
         <div className="form-grid">
           <label className={errors.customerName ? "has-error" : ""}>Customer name <b className="required">*</b>
-            <input value={f.customerName} onChange={(e) => set("customerName", e.target.value)} placeholder="e.g. Rahul Sharma" autoFocus />{err("customerName")}</label>
+            <input value={f.customerName} onChange={(e) => set("customerName", e.target.value)} placeholder="e.g. Rahul Sharma" data-dialog-autofocus />{err("customerName")}</label>
           <label className={errors.phone ? "has-error" : ""}>Mobile number
             <input value={f.phone} onChange={(e) => set("phone", e.target.value)} placeholder="10-digit mobile" inputMode="tel" />{err("phone")}</label>
           <label className={errors.email ? "has-error" : ""}>Email
@@ -153,13 +155,14 @@ export default function PolicyForm({ editing, existing, onSaveAction, onCloseAct
           <span>Fields marked * are required</span>
           <div>
             {saveError && <span className="form-save-error" role="alert">{saveError}</span>}
-            <button className="btn secondary" onClick={onCloseAction} disabled={saving}>Cancel</button>
-            <button className="btn primary" onClick={() => { void submit(); }} disabled={saving}>
+            <button type="button" className="btn secondary" onClick={onCloseAction} disabled={saving}>Cancel</button>
+            <button type="submit" className="btn primary" disabled={saving}>
               {saving ? <><InlineSpinner /> Saving…</> : <><Check size={14} /> {editing ? "Save changes" : "Add policy"}</>}
             </button>
           </div>
         </div>
-      </div>
-    </div>
+      </fieldset>
+      </form>
+    </Dialog>
   );
 }

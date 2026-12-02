@@ -7,11 +7,20 @@ export const DEFAULT_SETTINGS: Settings = { defaultQueueWindow: "14", pageSize: 
 export const EMPTY_PROFILE: Profile = { name: "", agency: "", phone: "", city: "", specialities: [], photo: "", onboarded: false };
 export const SPECIALITIES = ["Motor", "Health", "Life", "Property", "Travel", "Other"];
 export const THEMES: { id: Theme; label: string; note: string }[] = [
-  { id: "light", label: "Light", note: "Warm cream, easy on the eyes in daylight" },
-  { id: "dark", label: "Dark", note: "Near-black with a green accent" },
+  { id: "light", label: "Light", note: "Clear surfaces with a calm teal accent" },
+  { id: "dark", label: "Dark", note: "Deep navy, balanced for low-light work" },
 ];
 
 export const TEMPLATE_TAGS = ["{customer}", "{type}", "{policy_number}", "{insurer}", "{expiry_date}", "{due}", "{agent}"];
+
+/** Accept canonical saved values without discarding edits typed during a save. */
+export function reconcileSavedDraft<T extends object>(draft: T, baseline: T, saved: T): T {
+  const next = { ...saved };
+  for (const key of Object.keys(saved) as (keyof T)[]) {
+    if (JSON.stringify(draft[key]) !== JSON.stringify(baseline[key])) next[key] = draft[key];
+  }
+  return next;
+}
 
 export function mergeSettings(s?: Partial<Settings> | null): Settings {
   const windows = ["overdue", "7", "14", "30", "60"];
@@ -36,7 +45,12 @@ export function mergeProfile(p?: Partial<Profile> | null): Profile {
   };
 }
 
-const fmtDate = (iso: string) => (iso ? new Date(iso + "T00:00:00").toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" }) : "");
+const messageDateFormatter = new Intl.DateTimeFormat("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+const fmtDate = (iso: string) => {
+  if (!iso) return "";
+  const date = new Date(iso + "T00:00:00");
+  return Number.isNaN(date.getTime()) ? "Invalid Date" : messageDateFormatter.format(date);
+};
 
 /** Fills the placeholders of a message template for one policy. */
 export function renderTemplate(template: string, p: Policy, agent: string, daysLeft: number): string {
